@@ -182,10 +182,14 @@ input.d{width:64px;min-height:38px;padding:4px;font-size:14px;border-radius:10px
 .kw.on{background:#0f766e;color:#fff;border-color:#0f766e}
 .us{color:#b45309;font-weight:700}
 .rpd{display:flex;gap:6px;overflow-x:auto;margin:8px 0}.rpd::-webkit-scrollbar{display:none}
+header{position:relative}
+.rb{position:absolute;left:16px;top:calc(16px + env(safe-area-inset-top));padding:6px 12px;border-radius:16px;background:rgba(255,255,255,.18);color:#fff;font-size:12.5px;font-weight:700;border:1px solid rgba(255,255,255,.28)}
+.rb.m{background:#fbbf24;color:#422006;border-color:#f59e0b}
+.cl-ok{background:#ecfdf5}.cl-w{background:#fef9c3}
 </style>
 </head>
 <body>
-<header><span id="hd">مبيعات السيارة</span><span class="hs" id="hs"></span></header>
+<header><span id="hd">مبيعات السيارة</span><span class="hs" id="hs"></span><span class="rb" id="rb" onclick="roleToggle()" style="display:none"></span></header>
 <main id="main"></main>
 <div id="bar"></div>
 <nav id="nav"></nav>
@@ -194,7 +198,7 @@ const KEY='car_sales_v1';
 let S;
 try{S=JSON.parse(localStorage.getItem(KEY))}catch(e){}
 if(!S)S={items:[],customers:[],stock:{},invoices:[],loads:[],payments:[],seq:1};
-const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){alert('تعذر الحفظ')}mirrorSoon()};
+const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){alert('تعذر الحفظ')}mirrorSoon();cloudSoon()};
 /* ---- نسخ تلقائية داخل الجهاز (IndexedDB) ---- */
 const MDB='car_sales_mirror';let _mt=null;
 function mdb(){return new Promise((ok,no)=>{try{const r=indexedDB.open(MDB,1);r.onupgradeneeded=()=>r.result.createObjectStore('snap');r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)}catch(e){no(e)}})}
@@ -212,6 +216,139 @@ async function mirrorNow(){
 async function mirrorList(){try{const db=await mdb(),all=await mreq(db,'readonly',st=>st.getAll());db.close();return (all||[]).filter(x=>x&&x.data).sort((a,b)=>b.t-a.t)}catch(e){return []}}
 async function mirrorWipe(){try{const db=await mdb();await mreq(db,'readwrite',st=>st.clear());db.close()}catch(e){}}
 try{if(navigator.storage&&navigator.storage.persist)navigator.storage.persist()}catch(e){}
+/* ===== المدير / المندوب ===== */
+let MGR=0;
+const isMgr=()=>!S.pw||MGR>Date.now();
+function rbPaint(){const e=document.getElementById('rb');if(!e)return;if(!S.pw){e.style.display='none';return}e.style.display='';const m=MGR>Date.now();e.className='rb'+(m?' m':'');e.textContent=m?'🔓 مدير':'👤 مندوب'}
+function roleToggle(){
+ if(!S.pw)return alert('عشان تفرّق بين المندوب والمدير لازم تحط كلمة سر المدير الأول من «المزيد ← كلمة السر».');
+ if(MGR>Date.now()){MGR=0;rbPaint();render();return}
+ needPw('الدخول بوضع المدير',()=>{MGR=Date.now()+10*60000;rbPaint();render()},true);
+}
+setInterval(()=>{if(MGR&&MGR<=Date.now()){MGR=0;rbPaint();try{render()}catch(e){}}else rbPaint()},15000);
+/* ===== النسخ السحابي (Firebase REST + تشفير) ===== */
+const CLK='car_sales_cloud';
+let CL=(()=>{try{return JSON.parse(localStorage.getItem(CLK))||{}}catch(e){return{}}})();
+const clSave=()=>{try{localStorage.setItem(CLK,JSON.stringify(CL))}catch(e){}};
+const clOn=()=>!!(CL.apiKey&&CL.projectId&&CL.refresh&&CL.key);
+const b64=u=>{let r='';for(let i=0;i<u.length;i+=0x8000)r+=String.fromCharCode.apply(null,u.subarray(i,i+0x8000));return btoa(r)};
+const unb64=t=>Uint8Array.from(atob(t),c=>c.charCodeAt(0));
+async function gz(t){return new Uint8Array(await new Response(new Blob([t]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer())}
+async function ungz(u){return await new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream('gzip'))).text()}
+async function deriveKey(pass,salt){const km=await crypto.subtle.importKey('raw',new TextEncoder().encode(pass),'PBKDF2',false,['deriveKey']);const k=await crypto.subtle.deriveKey({name:'PBKDF2',salt:new TextEncoder().encode(salt),iterations:150000,hash:'SHA-256'},km,{name:'AES-GCM',length:256},true,['encrypt','decrypt']);return crypto.subtle.exportKey('jwk',k)}
+const impKey=j=>crypto.subtle.importKey('jwk',j,{name:'AES-GCM'},false,['encrypt','decrypt']);
+async function encData(t,j){const iv=crypto.getRandomValues(new Uint8Array(12)),ct=new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM',iv},await impKey(j),await gz(t))),o=new Uint8Array(12+ct.length);o.set(iv);o.set(ct,12);return b64(o)}
+async function decData(b,j){const u=unb64(b);return ungz(new Uint8Array(await crypto.subtle.decrypt({name:'AES-GCM',iv:u.slice(0,12)},await impKey(j),u.slice(12))))}
+async function clPost(url,body,form){const r=await fetch(url,{method:'POST',headers:{'Content-Type':form?'application/x-www-form-urlencoded':'application/json'},body:form?body:JSON.stringify(body)});const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error((j.error&&j.error.message)||('HTTP '+r.status));return j}
+let _tok=null,_tokExp=0;
+async function clToken(){
+ if(_tok&&Date.now()<_tokExp)return _tok;
+ const j=await clPost('https://securetoken.googleapis.com/v1/token?key='+CL.apiKey,'grant_type=refresh_token&refresh_token='+encodeURIComponent(CL.refresh),true);
+ _tok=j.id_token;_tokExp=Date.now()+(+j.expires_in-120)*1000;
+ if(j.refresh_token&&j.refresh_token!==CL.refresh){CL.refresh=j.refresh_token;clSave()}
+ CL.uid=j.user_id;return _tok;
+}
+async function fsReq(method,path,body){
+ const t=await clToken();
+ const r=await fetch(`https://firestore.googleapis.com/v1/projects/${CL.projectId}/databases/(default)/documents/users/${CL.uid}${path}`,{method,headers:{Authorization:'Bearer '+t,'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});
+ if(r.status==404&&method=='GET')return null;
+ const j=await r.json().catch(()=>({}));
+ if(!r.ok)throw new Error((j.error&&j.error.message)||('HTTP '+r.status));
+ return j;
+}
+const fv=(m,k)=>{const x=m&&m.fields&&m.fields[k];return x?(x.integerValue!==undefined?+x.integerValue:x.stringValue):undefined};
+const iv=n=>({integerValue:String(n)});
+function clErr(e){const m=String(e&&e.message||e);if(/permission|PERMISSION/i.test(m))return 'قواعد الأمان في Firebase مش متظبطة (Permission denied)';if(/TOKEN_EXPIRED|INVALID_REFRESH|USER_DISABLED|USER_NOT_FOUND|INVALID_GRANT/i.test(m))return 'لازم تسجّل دخول للسحابة من جديد';if(/Failed to fetch|NetworkError|Load failed/i.test(m))return 'مفيش اتصال بالنت';return m}
+async function clUpload(manual){
+ if(!clOn()||CL.busy)return;
+ const empty=!S.invoices.length&&!S.customers.length&&!S.payments.length;
+ if(empty){if(manual)alert('مفيش بيانات تترفع لسه');return}
+ if(!navigator.onLine){if(manual)alert('مفيش نت دلوقتي. هترفع تلقائي أول ما النت يرجع.');return}
+ const snap=JSON.stringify(S),h=hsh(snap)+':'+snap.length;
+ if(!manual&&h==CL.lastHash)return;
+ CL.busy=1;clPaint();
+ try{
+  const m=await fsReq('GET','/backup/meta'),ov=fv(m,'ver')||0,on=fv(m,'n')||0,opv=fv(m,'pver')||0,opn=fv(m,'pn')||0;
+  const ver=Date.now(),enc=await encData(snap,CL.key),CH=600000,n=Math.ceil(enc.length/CH);
+  for(let i=0;i<n;i++)await fsReq('PATCH',`/chunks/v${ver}_${i}`,{fields:{d:{stringValue:enc.slice(i*CH,(i+1)*CH)}}});
+  await fsReq('PATCH','/backup/meta',{fields:{ver:iv(ver),n:iv(n),ts:iv(Date.now()),inv:iv(S.invoices.length),cu:iv(S.customers.length),pay:iv(S.payments.length),pver:iv(ov),pn:iv(on),pts:iv(fv(m,'ts')||0)}});
+  if(opv)for(let i=0;i<opn;i++)await fsReq('DELETE',`/chunks/v${opv}_${i}`).catch(()=>{});
+  CL.last=Date.now();CL.lastHash=h;CL.err='';
+ }catch(e){CL.err=clErr(e)}
+ CL.busy=0;clSave();clPaint();
+ if(manual)alert(CL.err?'❌ فشل الرفع: '+CL.err:'تم رفع النسخة السحابية ✅');
+}
+let _ct=null;
+function cloudSoon(){if(!clOn())return;clearTimeout(_ct);_ct=setTimeout(()=>clUpload(),45000)}
+document.addEventListener('visibilitychange',()=>{if(document.hidden){MGR=0;rbPaint();if(clOn())clUpload()}});
+window.addEventListener('online',()=>{if(clOn())clUpload()});
+setInterval(()=>{if(clOn())clUpload()},300000);
+setTimeout(()=>{if(clOn())clUpload()},6000);
+function clAgo(t){if(!t)return 'لسه';const m=Math.round((Date.now()-t)/60000);if(m<1)return 'دلوقتي';if(m<60)return 'من '+m+' دقيقة';const h=Math.round(m/60);if(h<24)return 'من '+h+' ساعة';return 'من '+Math.round(h/24)+' يوم'}
+const clFresh=()=>clOn()&&!CL.err&&CL.last&&Date.now()-CL.last<36*3600*1000;
+function clLine(){if(!clOn())return 'غير مفعّل';if(CL.busy)return 'جاري الرفع…';if(CL.err)return '⚠️ '+CL.err;return 'آخر نسخة '+clAgo(CL.last)+(clFresh()?' ✅':' ⚠️')}
+function clPaint(){document.querySelectorAll('.clst').forEach(e=>e.textContent=clLine())}
+function cloudBanner(){
+ if(!clOn())return `<div class="card row cl-w"><div class="grow"><b>☁️ النسخ السحابي غير مفعّل</b><div class="small">بياناتك على الموبايل بس. فعّله عشان تتحمي لو الموبايل ضاع.</div></div><button class="btn" onclick="cloudMenu()">تفعيل</button></div>`;
+ return `<div class="card row ${clFresh()?'cl-ok':'cl-w'}"><div class="grow small">☁️ <b>النسخ السحابي:</b> <span class="clst">${clLine()}</span></div><button class="btn g" style="padding:6px 12px;min-height:36px" onclick="clUpload(true)">رفع الآن</button></div>`;
+}
+function cloudMenu(){
+ if(!clOn())return needPw('تفعيل النسخ السحابي',clSetup);
+ const o=modal(`<h3>☁️ النسخ السحابي</h3><div class="card ${clFresh()?'cl-ok':'cl-w'}" style="margin-top:8px"><div class="small">الحالة</div><b class="clst">${clLine()}</b><div class="small" style="margin-top:4px">الحساب: ${esc(CL.email||'')}</div></div><div class="small" style="margin-bottom:8px">البيانات بتتشفّر على موبايلك قبل ما تتبعت، فمحدش (حتى Google) يقدر يقراها من غير كلمة التشفير.</div><button class="btn" style="width:100%" id="u1">⬆️ رفع نسخة الآن</button><button class="btn g" style="width:100%;margin-top:8px" id="u2">⬇️ استرجاع من السحابة</button><button class="btn g" style="width:100%;margin-top:8px" id="u3">⚙️ تغيير الحساب / إعادة الإعداد</button><button class="btn r" style="width:100%;margin-top:8px" id="u4">فصل النسخ السحابي من الموبايل ده</button><button class="btn g" style="width:100%;margin-top:8px" onclick="closeM()">إغلاق</button>`);
+ o.querySelector('#u1').onclick=()=>clUpload(true);
+ o.querySelector('#u2').onclick=()=>needPw('استرجاع من السحابة',()=>{closeM();clRestoreUI()});
+ o.querySelector('#u3').onclick=()=>needPw('إعدادات السحابة',()=>{closeM();clSetup()});
+ o.querySelector('#u4').onclick=()=>needPw('فصل السحابة',()=>{if(confirm('فصل النسخ السحابي؟ النسخة اللي على السحابة هتفضل زي ما هي.')){CL={};clSave();closeM();render()}});
+}
+function clSetup(){
+ const o=modal(`<h3>☁️ إعداد النسخ السحابي</h3><div class="small" style="margin-bottom:6px">محتاج مشروع Firebase مجاني. القيمتين الأولانيين من إعدادات المشروع، والباقي من اختيارك.</div><label>مفتاح الـ API (Web API Key)</label><input id="ck" dir="ltr" autocomplete="off" placeholder="AIza..." value="${esc(CL.apiKey||'')}"><label>معرّف المشروع (Project ID)</label><input id="cp" dir="ltr" autocomplete="off" placeholder="my-project-123" value="${esc(CL.projectId||'')}"><label>إيميل الحساب</label><input id="ce" dir="ltr" type="email" autocomplete="off" value="${esc(CL.email||'')}"><label>كلمة سر الحساب (6 حروف أو أكتر)</label><input id="cw" dir="ltr" type="password" autocomplete="off"><label>كلمة التشفير (احفظها! من غيرها النسخة مستحيل تتفتح)</label><input id="cx" type="password" autocomplete="off"><div class="row" style="margin-top:12px;gap:8px"><button class="btn grow" id="cn">حساب جديد</button><button class="btn g grow" id="co">عندي حساب</button></div><button class="btn g" style="width:100%;margin-top:8px" onclick="closeM()">إلغاء</button><div class="small" id="cm" style="margin-top:8px"></div>`);
+ const v=i=>o.querySelector(i).value.trim(),msg=t=>o.querySelector('#cm').textContent=t;
+ const go=async isNew=>{
+  const apiKey=v('#ck'),projectId=v('#cp'),email=v('#ce').toLowerCase(),pw=o.querySelector('#cw').value,px=o.querySelector('#cx').value;
+  if(!apiKey||!projectId||!email||!pw||!px)return msg('اكمل كل الخانات');
+  if(px.length<6)return msg('كلمة التشفير لازم 6 حروف على الأقل');
+  msg('جاري الاتصال…');
+  const old=CL;
+  try{
+   const j=await clPost(`https://identitytoolkit.googleapis.com/v1/accounts:${isNew?'signUp':'signInWithPassword'}?key=${apiKey}`,{email,password:pw,returnSecureToken:true});
+   CL={apiKey,projectId,email,refresh:j.refreshToken,uid:j.localId};_tok=null;
+   const key=await deriveKey(px,'sales|'+projectId+'|'+email);
+   const m=await fsReq('GET','/backup/meta');
+   if(m&&!isNew){
+    msg('لقيت نسخة سحابية، جاري فتحها…');
+    try{await clFetch(m,'latest',key)}catch(e){CL=old;return msg(/operation|decrypt/i.test(String(e.message))||e.name=='OperationError'?'❌ كلمة التشفير غلط':clErr(e))}
+    CL.key=key;clSave();closeM();
+    const emp=!S.invoices.length&&!S.customers.length&&!S.payments.length;
+    if(emp||confirm('فيه نسخة سحابية من '+new Date(fv(m,'ts')).toLocaleString('ar-EG')+' ('+fv(m,'inv')+' فاتورة، '+fv(m,'cu')+' عميل).\nاسترجاعها بدل البيانات الحالية؟\n(إلغاء = ابدأ نسخ جديدة وتستبدل القديمة)'))return clRestoreUI();
+    return clUpload(true);
+   }
+   CL.key=key;clSave();closeM();await clUpload(true);render();
+  }catch(e){CL=old;const t=String(e.message||e);msg(/EMAIL_EXISTS/.test(t)?'الإيميل ده عنده حساب. اضغط «عندي حساب».':/INVALID_LOGIN|INVALID_PASSWORD|EMAIL_NOT_FOUND/.test(t)?'الإيميل أو كلمة السر غلط (لو أول مرة اضغط «حساب جديد»)':/OPERATION_NOT_ALLOWED/.test(t)?'فعّل Email/Password من Authentication في Firebase':/API key/i.test(t)?'مفتاح الـ API غلط':clErr(e))}
+ };
+ o.querySelector('#cn').onclick=()=>go(true);o.querySelector('#co').onclick=()=>go(false);
+}
+async function clFetch(m,which,key){
+ const ver=fv(m,which=='prev'?'pver':'ver'),n=fv(m,which=='prev'?'pn':'n');
+ if(!ver)throw new Error('مفيش نسخة');
+ let enc='';for(let i=0;i<n;i++){const c=await fsReq('GET',`/chunks/v${ver}_${i}`);if(!c)throw new Error('النسخة ناقصة');enc+=c.fields.d.stringValue}
+ const d=JSON.parse(await decData(enc,key||CL.key));if(!d||!d.items)throw new Error('ملف تالف');return d;
+}
+async function clRestoreUI(){
+ try{
+  const m=await fsReq('GET','/backup/meta');if(!m)return alert('مفيش نسخة على السحابة');
+  const pick=(w,ts,inv,cu,pay)=>{
+   const o=modal(`<h3>⬇️ استرجاع من السحابة</h3>`+[['latest','أحدث نسخة',fv(m,'ts'),fv(m,'inv'),fv(m,'cu'),fv(m,'pay')],...(fv(m,'pver')?[['prev','النسخة اللي قبلها',fv(m,'pts'),null,null,null]]:[])].map(x=>`<div class="card row"><div class="grow"><b>${x[1]}</b><div class="small">${x[2]?new Date(x[2]).toLocaleString('ar-EG'):''}${x[3]!=null?'<br>'+x[3]+' فاتورة • '+x[4]+' عميل • '+x[5]+' تحصيل':''}</div></div><button class="btn" data-w="${x[0]}">استرجاع</button></div>`).join('')+`<button class="btn g" style="width:100%" onclick="closeM()">إلغاء</button>`);
+   o.querySelectorAll('[data-w]').forEach(b=>b.onclick=async()=>{
+    try{const d=await clFetch(m,b.dataset.w);
+     if(!confirm('هيتم استبدال البيانات الحالية بالنسخة دي. متأكد؟'))return;
+     if(S.pw){d.pw=S.pw;d.lockOpen=S.lockOpen}
+     S=d;localStorage.setItem(KEY,JSON.stringify(S));CL.lastHash=hsh(JSON.stringify(S))+':'+JSON.stringify(S).length;clSave();closeM();rbPaint();render();alert('تم الاسترجاع ✅')
+    }catch(e){alert('❌ '+(e.name=='OperationError'?'كلمة التشفير غلط أو النسخة تالفة':clErr(e)))}
+   });
+  };pick();
+ }catch(e){alert('❌ '+clErr(e))}
+}
+
 const $=s=>document.querySelector(s);
 const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,6);
 const num=v=>{v=String(v||'').replace(/[٠-٩]/g,d=>'٠١٢٣٤٥٦٧٨٩'.indexOf(d)).replace('٫','.').replace(/,/g,'');return parseFloat(v)||0};
@@ -223,8 +360,8 @@ const cust=id=>S.customers.find(c=>c.id==id);
 const stock=id=>S.stock[id]||0;
 const hsh=s=>{let h1=0xdeadbeef,h2=0x41c6ce57;for(let i=0;i<s.length;i++){const c=s.charCodeAt(i);h1=Math.imul(h1^c,2654435761);h2=Math.imul(h2^c,1597334677)}h1=Math.imul(h1^(h1>>>16),2246822507)^Math.imul(h2^(h2>>>13),3266489909);h2=Math.imul(h2^(h2>>>16),2246822507)^Math.imul(h1^(h1>>>13),3266489909);return (4294967296*(2097151&h2)+(h1>>>0)).toString(36)};
 const pwOK=p=>!!S.pw&&S.pw===hsh('sales|'+p);
-function needPw(title,cb){
- if(!S.pw){cb();return}
+function needPw(title,cb,force){
+ if(!S.pw||(!force&&MGR>Date.now())){if(MGR>Date.now())MGR=Date.now()+10*60000;cb();return}
  const o=modal(`<h3>🔒 ${title}</h3><label>اكتب كلمة السر</label><input id="pwi" type="password" autocomplete="off"><div class="small" style="margin-top:6px">نسيت كلمة السر؟ لازم تمسح بيانات الموقع من إعدادات كروم وتسترجع من نسخة احتياطية.</div><div class="row" style="margin-top:10px"><button class="btn grow" id="ok">تأكيد</button><button class="btn g" id="cx">إلغاء</button></div>`);
  const chk=()=>{const v=o.querySelector('#pwi').value;if(pwOK(v)){o.remove();cb()}else{alert('❌ كلمة السر غلط');o.querySelector('#pwi').value=''}};
  o.querySelector('#ok').onclick=chk;o.querySelector('#cx').onclick=()=>o.remove();
@@ -306,7 +443,8 @@ const PRICE_LIST=[
 ['سمن نباتي سمنتي 650 جم جردل*6',433],['سمن نباتي سمنتي 650 جم صفيح*12 سهلة الفتح',940],['سمن نباتي سمنتي 1.500 كجم *4',760],['سمن نباتي سمنتي 2.5 كجم *4 سهلة الفتح',995],['سمن نباتي سمنتي 4 كجم *1 صفيحة',414],['سمن نباتي سمنتي 4.25 كجم *1 صفيحة',451],['سمن نباتي سمنتي 10 كجم *1 صفيحة',990],['سمن سمنتي برطمان 600 جم *6',410],['سمن سمنتي برطمان 1.4 كجم *6',899],
 ['سمن شذى ظرف 350جم*12',525],['سمن نباتي شذى 650 جم جردل*6',433],['سمن نباتي شذى 650 جم صفيح*12 سهلة الفتح',940],['سمن نباتي شذى 1.3 كجم *4',660],['سمن نباتي شذى 2.3 كجم *4 سهلة الفتح',1065],['سمن نباتي شذى 4 كجم *1 صفيحة',414],['سمن نباتي شذى 4.25 كجم *1 صفيحة',440],['سمن نباتي شذى 11 كجم *1 صفيحة',1100],['سمن نباتي 50 كيلو برميل',4400]
 ];
-function importList(silent){
+function importList(silent,ok){
+ if(!silent&&!ok&&!isMgr())return needPw('تحديث قائمة الأسعار',()=>importList(silent,1));
  let add=0,upd=0;
  PRICE_LIST.forEach(([n,p])=>{const it=S.items.find(i=>i.name==n);if(it){if(it.price!=p){it.price=p;upd++}}else{S.items.push({id:uid(),name:n,price:p,disc:0});add++}});
  save();if(!silent){alert('تم: إضافة '+add+' صنف، وتحديث سعر '+upd+' صنف');vMore()}
@@ -331,7 +469,7 @@ function vHome(){
  let x=`<div class="hero"><div class="hg">${gr}</div><div class="hb">${f(net)} <small>جنيه</small></div><div class="hg">صافي مبيعات النهارده</div>${dTxt?`<span class="hd">${dTxt}</span>`:''}<div class="hr"><div><span>فواتير</span><b>${sl.length}</b></div><div><span>تحصيلات</span><b>${f(pay)}</b></div><div><span>الكاش معاك</span><b>${f(cash)}</b></div></div></div>`;
  x+=`<div class="qa">${qaBtn('sell','فاتورة جديدة',"mode='sale';go('sell')",1)}${qaBtn('<rect x="3" y="6" width="18" height="12" rx="2.5"/><circle cx="12" cy="12" r="2.6"/><path d="M6 10v4M18 10v4"/>','تحصيل من عميل','collectPick()')}${qaBtn('load','تحميل السيارة',"go('load')")}${qaBtn('close','تقفيل اليوم',"go('close')")}</div>`;
  x+=`<div class="stats s3"><div class="tp" onclick="cfReset();CF.debt='owe';CF.sort='debt';custView='all';go('cust')"><span>ديون العملاء</span><b style="color:${debt>0?'#dc2626':'#0f766e'}">${f(debt)}</b></div><div class="tp" onclick="go('load')"><span>في السيارة</span><b>${f(totalStock())}</b></div><div class="tp" onclick="cfReset();custView='late';go('cust')"><span>متأخرين</span><b style="color:${late?'#d97706':'#0f766e'}">${late}</b></div></div>`;
- x+=lowBanner()+bkBanner();
+ x+=lowBanner()+cloudBanner()+(clFresh()?'':bkBanner());
  if(debtors.length)x+=`<div class="hsec"><span>🔴 أعلى مديونية</span><a onclick="cfReset();CF.debt='owe';CF.sort='debt';custView='all';go('cust')">عرض الكل</a></div><div class="card" style="padding:4px 14px">${debtors.slice(0,3).map(d=>`<div class="row tp" style="padding:10px 0;border-bottom:1px solid #eef2f6" onclick="custDet('${d.c.id}')"><div class="grow"><b>${esc(d.c.name)}</b><div class="small">${lastBuy(d.c)?'آخر شراء '+fdt(lastBuy(d.c)):''}</div></div><b class="warn">${f(d.b)}</b></div>`).join('')}</div>`;
  x+=`<div class="hsec"><span>🧾 آخر الحركات</span><a onclick="go('close')">التقفيل</a></div><div class="card" style="padding:4px 14px">${rec.map(i=>`<div class="row tp" style="padding:10px 0;border-bottom:1px solid #eef2f6" onclick="showInv('${i.id}')"><div class="grow"><b>${esc(cust(i.custId)?cust(i.custId).name:'')}</b><div class="small">${i.kind=='ret'?'مرتجع':'فاتورة'} #${i.no} • ${fdt(i.date)}</div></div><b>${i.kind=='ret'?'-':''}${f(i.total)}</b></div>`).join('')||'<div class="small" style="padding:14px 0;text-align:center">لسه مفيش فواتير. ابدأ بفاتورة جديدة 👆</div>'}</div>`;
  $('#main').innerHTML=x;
@@ -345,7 +483,7 @@ const IC={home:'<path d="M3 11l9-8 9 8"/><path d="M5 10v10h14V10"/><path d="M10 
 const tabs=[['home','الرئيسية'],['load','تحميل'],['sell','بيع'],['cust','عملاء'],['close','تقفيل'],['more','المزيد']];
 function nav(){$('#nav').innerHTML=tabs.map(t=>`<button class="${tab==t[0]?'on':''}" onclick="go('${t[0]}')"><i class="ni"><svg viewBox="0 0 24 24">${IC[t[0]]}</svg></i><span>${t[1]}</span></button>`).join('')}
 function go(t){tab=t;q='';editInv=null;sellDate='';render()}
-function render(){nav();try{$('#hs').textContent=(cfg().name?cfg().name+' • ':'')+new Date().toLocaleDateString('ar-EG',{weekday:'long',day:'numeric',month:'long'})}catch(e){}
+function render(){nav();rbPaint();try{$('#hs').textContent=(cfg().name?cfg().name+' • ':'')+new Date().toLocaleDateString('ar-EG',{weekday:'long',day:'numeric',month:'long'})}catch(e){}
  $('#bar').innerHTML='';({home:vHome,load:vLoad,sell:vSell,cust:vCust,close:vClose,more:vMore})[tab]();window.scrollTo(0,0)}
 function modal(h){const o=document.createElement('div');o.className='ov';o.innerHTML='<div>'+h+'</div>';o.addEventListener('click',e=>{if(e.target==o)o.remove()});document.body.appendChild(o);return o}
 const closeM=()=>document.querySelectorAll('.ov').forEach(o=>o.remove());
@@ -380,7 +518,8 @@ function saveLoad(){
  S.loads.push({date:today(),time:new Date().toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'}),lines});save();
  alert('تم التحميل ✅ ظهر في المبيعات');go('sell');
 }
-function newItem(after,id){
+function newItem(after,id,ok){
+ if(id&&!ok&&!isMgr())return needPw('تعديل صنف',()=>newItem(after,id,1));
  const it=id?item(id):{name:'',price:'',disc:''};
  const o=modal(`<h3>${id?'تعديل صنف':'صنف جديد'}</h3><label>الاسم</label><input id="in" value="${esc(it.name)}"><label>سعر الكرتونة</label><input id="ip" inputmode="decimal" value="${it.price}"><label>خصم افتراضي % (اختياري)</label><input id="idc" inputmode="decimal" value="${it.disc||''}"><label>سعر الشراء (لحساب الربح - اختياري)</label><input id="icst" inputmode="decimal" value="${it.cost||''}"><label>تنبيه لو المتبقي أقل من (اختياري)</label><input id="imn" inputmode="decimal" value="${it.min||''}">${id?`<label>الرصيد في السيارة (كرتونة)</label><input id="isk" inputmode="decimal" value="${stock(id)}">`:''}<div class="row" style="margin-top:10px"><button class="btn grow" id="ok">حفظ</button>${id?'<button class="btn r" id="del">حذف</button>':''}<button class="btn g" onclick="closeM()">إلغاء</button></div>`);
  if(id)o.querySelector('#del').onclick=()=>{if(confirm('حذف الصنف '+it.name+'؟ (الفواتير القديمة هتفضل)')){S.items=S.items.filter(i=>i.id!=id);delete S.stock[id];save();closeM();after()}};
@@ -450,7 +589,8 @@ function invText(inv){
  return t;
 }
 const cfg=()=>S.cfg||(S.cfg={name:'',phone:'',note:''});
-function editCfg(){
+function editCfg(ok){
+ if(!ok&&!isMgr())return needPw('بيانات الفاتورة',()=>editCfg(1));
  const g=cfg();
  const o=modal(`<h3>بيانات الفاتورة</h3><label>الاسم / الشركة (يظهر أعلى الفاتورة)</label><input id="gn" value="${esc(g.name)}"><label>رقم التليفون</label><input id="gp" inputmode="tel" value="${esc(g.phone)}"><label>جملة أسفل الفاتورة</label><input id="gt" value="${esc(g.note)}" placeholder="شكراً لتعاملكم معنا"><div class="row" style="margin-top:10px"><button class="btn grow" id="ok">حفظ</button><button class="btn g" onclick="closeM()">إلغاء</button></div>`);
  o.querySelector('#ok').onclick=()=>{g.name=o.querySelector('#gn').value.trim();g.phone=o.querySelector('#gp').value.trim();g.note=o.querySelector('#gt').value.trim();save();closeM()};
@@ -1100,7 +1240,7 @@ function vMore(){
  $('#main').innerHTML=bkBanner()
  +'<div class="sec">الفاتورة والأصناف</div>'+mi('🏷️','بيانات الفاتورة','الاسم والتليفون وجملة أسفل الفاتورة','editCfg()')+mi('📋','الأصناف والأسعار والخصومات','','vItems()')+mi('📥','تحديث قائمة أسعار سافكو','يضيف الأصناف الناقصة ويحدّث أسعار الموزع','importList()')
  +'<div class="sec">المخزون</div>'+mi('🔢','جرد السيارة','قارن العدّ الفعلي بالبرنامج','vJard()')
- +'<div class="sec">الأمان والبيانات</div>'+mi('📤','مشاركة نسخة احتياطية','واتساب أو درايف — اعملها كل يوم','shareBackup()')+mi('💾','حفظ نسخة احتياطية كملف','','backup()')+mi('🛟','النسخ التلقائية (آخر 7 أيام)','نسخة كل يوم جوه الموبايل — للطوارئ','vAuto()')+mi('♻️','استرجاع نسخة احتياطية','',"document.getElementById('rf').click()")+mi('🔒','كلمة السر',pwSub,'pwSettings()')+mi('🗑️','مسح كل البيانات','','wipe()',1)
+ +'<div class="sec">الأمان والبيانات</div>'+(S.pw?`<div class="card small" style="background:#f1f5f9">👤 <b>مندوب</b>: شغلك اليومي (بيع وتحصيل وتحميل وتقارير). 🔓 <b>مدير</b> (من الزر فوق على الشمال): تعديل وحذف الفواتير والتحصيلات والأصناف والأسعار، والاسترجاع والمسح. بيرجع لمندوب لوحده بعد 10 دقايق أو لما تقفل التطبيق.</div>`:'')+mi('📤','مشاركة نسخة احتياطية','واتساب أو درايف — اعملها كل يوم','shareBackup()')+mi('☁️','النسخ السحابي (تلقائي ومشفّر)','<span class="clst">'+clLine()+'</span>','cloudMenu()')+mi('💾','حفظ نسخة احتياطية كملف','','backup()')+mi('🛟','النسخ التلقائية (آخر 7 أيام)','نسخة كل يوم جوه الموبايل — للطوارئ','vAuto()')+mi('♻️','استرجاع نسخة احتياطية','',"document.getElementById('rf').click()")+mi('🔒','كلمة السر',pwSub,'pwSettings()')+mi('🗑️','مسح كل البيانات','','wipe()',1)
  +'<input type="file" id="rf" accept=".json" style="display:none" onchange="restore(this)">';
 }
 function vItems(){
@@ -1166,7 +1306,7 @@ function wipe(){
 }
 function pwSettings(){
  const has=!!S.pw;
- const o=modal(`<h3>🔒 كلمة السر</h3><div class="small" style="margin-bottom:8px">${has?'مفعّلة. بتحمي: مسح كل البيانات، حذف اللي في السيارة، واسترجاع النسخة الاحتياطية.':'لسه ما حطيتش كلمة سر. هتحمي: مسح كل البيانات، حذف اللي في السيارة، واسترجاع النسخة الاحتياطية.'}</div>${has?'<label>كلمة السر الحالية</label><input id="p0" type="password">':''}<label>${has?'كلمة سر جديدة (سيبها فاضية لو مش عايز تغيّرها)':'اكتب كلمة سر (4 حروف أو أرقام على الأقل)'}</label><input id="p1" type="password"><label>أعد كتابتها</label><input id="p2" type="password">${has?`<label class="row" style="margin-top:10px"><input type="checkbox" id="pl" style="width:auto" ${S.lockOpen?'checked':''}><span>اطلب كلمة السر عند فتح البرنامج</span></label>`:''}<div class="row" style="margin-top:10px"><button class="btn grow" id="ok">حفظ</button>${has?'<button class="btn r" id="rm">إزالة</button>':''}<button class="btn g" onclick="closeM()">إلغاء</button></div>`);
+ const o=modal(`<h3>🔒 كلمة سر المدير</h3><div class="small" style="margin-bottom:8px">${has?'مفعّلة. بتحمي: مسح كل البيانات، حذف اللي في السيارة، واسترجاع النسخة الاحتياطية.':'لسه ما حطيتش كلمة سر. هتحمي: مسح كل البيانات، حذف اللي في السيارة، واسترجاع النسخة الاحتياطية.'}</div>${has?'<label>كلمة السر الحالية</label><input id="p0" type="password">':''}<label>${has?'كلمة سر جديدة (سيبها فاضية لو مش عايز تغيّرها)':'اكتب كلمة سر (4 حروف أو أرقام على الأقل)'}</label><input id="p1" type="password"><label>أعد كتابتها</label><input id="p2" type="password">${has?`<label class="row" style="margin-top:10px"><input type="checkbox" id="pl" style="width:auto" ${S.lockOpen?'checked':''}><span>اطلب كلمة السر عند فتح البرنامج</span></label>`:''}<div class="row" style="margin-top:10px"><button class="btn grow" id="ok">حفظ</button>${has?'<button class="btn r" id="rm">إزالة</button>':''}<button class="btn g" onclick="closeM()">إلغاء</button></div>`);
  const v=id=>o.querySelector(id)?o.querySelector(id).value:'';
  o.querySelector('#ok').onclick=()=>{
   if(has&&!pwOK(v('#p0')))return alert('❌ كلمة السر الحالية غلط');
@@ -1177,12 +1317,12 @@ function pwSettings(){
    S.pw=hsh('sales|'+p1);
   }
   if(has)S.lockOpen=o.querySelector('#pl').checked;
-  save();closeM();if(tab=='more')vMore();alert('تم الحفظ ✅');
+  save();closeM();rbPaint();if(tab=='more')vMore();alert('تم الحفظ ✅');
  };
  if(has)o.querySelector('#rm').onclick=()=>{
   if(!pwOK(v('#p0')))return alert('اكتب كلمة السر الحالية الأول');
   if(!confirm('إزالة كلمة السر؟'))return;
-  S.pw='';S.lockOpen=false;save();closeM();if(tab=='more')vMore();
+  S.pw='';S.lockOpen=false;MGR=0;save();closeM();rbPaint();if(tab=='more')vMore();
  };
 }
 function lockScreen(){

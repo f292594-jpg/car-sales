@@ -360,13 +360,40 @@ const cust=id=>S.customers.find(c=>c.id==id);
 const stock=id=>S.stock[id]||0;
 const hsh=s=>{let h1=0xdeadbeef,h2=0x41c6ce57;for(let i=0;i<s.length;i++){const c=s.charCodeAt(i);h1=Math.imul(h1^c,2654435761);h2=Math.imul(h2^c,1597334677)}h1=Math.imul(h1^(h1>>>16),2246822507)^Math.imul(h2^(h2>>>13),3266489909);h2=Math.imul(h2^(h2>>>16),2246822507)^Math.imul(h1^(h1>>>13),3266489909);return (4294967296*(2097151&h2)+(h1>>>0)).toString(36)};
 const pwOK=p=>!!S.pw&&S.pw===hsh('sales|'+p);
+
+/* ---------- البصمة ---------- */
+const FPK='car_sales_fp';
+const fpGet=()=>{try{return JSON.parse(localStorage.getItem(FPK))||null}catch(e){return null}};
+const fpOn=()=>!!(S.pw&&fpGet());
+const fpSup=async()=>{try{return !!(window.PublicKeyCredential&&window.isSecureContext&&await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable())}catch(e){return false}};
+const rnd=n=>crypto.getRandomValues(new Uint8Array(n));
+async function fpEnroll(){
+ try{
+  const cr=await navigator.credentials.create({publicKey:{challenge:rnd(32),rp:{name:'مبيعات السيارة'},user:{id:rnd(16),name:'rep',displayName:'المندوب'},pubKeyCredParams:[{type:'public-key',alg:-7},{type:'public-key',alg:-257}],authenticatorSelection:{authenticatorAttachment:'platform',userVerification:'required',residentKey:'discouraged'},timeout:60000}});
+  localStorage.setItem(FPK,JSON.stringify({id:b64(new Uint8Array(cr.rawId))}));return true;
+ }catch(e){return false}
+}
+async function fpAuth(){
+ const k=fpGet();if(!k)return false;
+ try{
+  const a=await navigator.credentials.get({publicKey:{challenge:rnd(32),allowCredentials:[{type:'public-key',id:unb64(k.id)}],userVerification:'required',timeout:60000}});
+  return !!a;
+ }catch(e){return false}
+}
+async function fpMenu(){
+ const sup=await fpSup(),on=fpOn();
+ const o=modal(`<h3>🖐️ الدخول بالبصمة</h3><div class="small" style="margin-bottom:8px">بتدخل بالبصمة (أو قفل الموبايل) بدل ما تكتب كلمة السر كل مرة: لفتح التطبيق، ولوضع المدير، وللعمليات المحمية. كلمة السر تفضل شغالة كبديل.</div><div class="card"><b>الحالة: ${!S.pw?'⚠️ لازم تحط كلمة سر المدير الأول':!sup?'❌ الموبايل أو المتصفح مش بيدعمها':on?'✅ مفعّلة على الموبايل ده':'غير مفعّلة'}</b></div>${S.pw&&sup?(on?'<button class="btn r" id="fo" style="width:100%;margin-top:8px">إيقاف البصمة</button>':'<button class="btn" id="fe" style="width:100%;margin-top:8px">تفعيل البصمة</button>'):''}<div class="small" style="margin-top:8px">ملاحظة: البصمة اللي بتستخدمها هي اللي مسجّلة في موبايلك. التفعيل بيتم على الموبايل ده بس.</div><div class="row" style="margin-top:10px"><button class="btn g grow" onclick="closeM()">إغلاق</button></div>`);
+ const fe=o.querySelector('#fe'),fo=o.querySelector('#fo');
+ if(fe)fe.onclick=()=>needPw('تفعيل البصمة',async()=>{const ok=await fpEnroll();closeM();alert(ok?'تم تفعيل البصمة ✅':'اتلغت أو فشلت. جرّب تاني.');if(tab=='more')vMore()},true);
+ if(fo)fo.onclick=()=>needPw('إيقاف البصمة',()=>{try{localStorage.removeItem(FPK)}catch(e){}closeM();if(tab=='more')vMore()},true);
+}
 function needPw(title,cb,force){
  if(!S.pw||(!force&&MGR>Date.now())){if(MGR>Date.now())MGR=Date.now()+10*60000;cb();return}
- const o=modal(`<h3>🔒 ${title}</h3><label>اكتب كلمة السر</label><input id="pwi" type="password" autocomplete="off"><div class="small" style="margin-top:6px">نسيت كلمة السر؟ لازم تمسح بيانات الموقع من إعدادات كروم وتسترجع من نسخة احتياطية.</div><div class="row" style="margin-top:10px"><button class="btn grow" id="ok">تأكيد</button><button class="btn g" id="cx">إلغاء</button></div>`);
+ const o=modal(`<h3>🔒 ${title}</h3><label>اكتب كلمة السر</label><input id="pwi" type="password" autocomplete="off"><div class="small" style="margin-top:6px">نسيت كلمة السر؟ لازم تمسح بيانات الموقع من إعدادات كروم وتسترجع من نسخة احتياطية.</div>${fpOn()?'<button class="btn w" id="fpb" style="width:100%;margin-top:8px">🖐️ بالبصمة</button>':''}<div class="row" style="margin-top:10px"><button class="btn grow" id="ok">تأكيد</button><button class="btn g" id="cx">إلغاء</button></div>`);
  const chk=()=>{const v=o.querySelector('#pwi').value;if(pwOK(v)){o.remove();cb()}else{alert('❌ كلمة السر غلط');o.querySelector('#pwi').value=''}};
  o.querySelector('#ok').onclick=chk;o.querySelector('#cx').onclick=()=>o.remove();
  o.querySelector('#pwi').onkeydown=e=>{if(e.key=='Enter')chk()};
- setTimeout(()=>o.querySelector('#pwi').focus(),50);
+ const fb=o.querySelector('#fpb');if(fb){const go=async()=>{if(await fpAuth()){o.remove();cb()}};fb.onclick=go;setTimeout(go,300)}else setTimeout(()=>o.querySelector('#pwi').focus(),50);
 }
 const paidOf=id=>S.payments.filter(p=>p.invId==id).reduce((a,p)=>a+p.amount,0);
 const payTag=p=>{const v=p.invId?S.invoices.find(x=>x.id==p.invId):null;return v?' (فاتورة #'+v.no+')':''};
@@ -482,7 +509,7 @@ function isRes(){
  el.innerHTML=h;
 }
 /* ---------- تنبيه وجود تحديث ---------- */
-const APP_V='2026-12-26b';let UPD=false;
+const APP_V='2026-12-26c';let UPD=false;
 async function chkUpd(manual){
  if(!/^https?:/.test(location.protocol)){if(manual)alert('التحقق شغال من التطبيق المثبّت بس');return}
  if(!navigator.onLine){if(manual)alert('مفيش نت');return}
@@ -1298,7 +1325,7 @@ function vMore(){
  +'<div class="sec">الفاتورة والأصناف</div>'+mi('🔎','بحث في الفواتير والتحصيلات','اسم، رقم، مبلغ، تاريخ، صنف','invSearch()')+mi('🏷️','بيانات الفاتورة','الاسم والتليفون وجملة أسفل الفاتورة','editCfg()')+mi('📋','الأصناف والأسعار والخصومات','','vItems()')+mi('📥','تحديث قائمة أسعار سافكو','يضيف الأصناف الناقصة ويحدّث أسعار الموزع','importList()')
  +'<div class="sec">التطبيق</div>'+mi('🆕','التحقق من تحديث','النسخة الحالية: '+APP_V,'chkUpd(true)')
  +'<div class="sec">المخزون</div>'+mi('🔢','جرد السيارة','قارن العدّ الفعلي بالبرنامج','vJard()')
- +'<div class="sec">الأمان والبيانات</div>'+(S.pw?`<div class="card small" style="background:#f1f5f9">👤 <b>مندوب</b>: شغلك اليومي (بيع وتحصيل وتحميل وتقارير). 🔓 <b>مدير</b> (من الزر فوق على الشمال): تعديل وحذف الفواتير والتحصيلات والأصناف والأسعار، والاسترجاع والمسح. بيرجع لمندوب لوحده بعد 10 دقايق أو لما تقفل التطبيق.</div>`:'')+mi('📤','مشاركة نسخة احتياطية','واتساب أو درايف — اعملها كل يوم','shareBackup()')+mi('☁️','النسخ السحابي (تلقائي ومشفّر)','<span class="clst">'+clLine()+'</span>','cloudMenu()')+mi('💾','حفظ نسخة احتياطية كملف','','backup()')+mi('🛟','النسخ التلقائية (آخر 7 أيام)','نسخة كل يوم جوه الموبايل — للطوارئ','vAuto()')+mi('♻️','استرجاع نسخة احتياطية','',"document.getElementById('rf').click()")+mi('🔒','كلمة السر',pwSub,'pwSettings()')+mi('🗑️','مسح كل البيانات','','wipe()',1)
+ +'<div class="sec">الأمان والبيانات</div>'+(S.pw?`<div class="card small" style="background:#f1f5f9">👤 <b>مندوب</b>: شغلك اليومي (بيع وتحصيل وتحميل وتقارير). 🔓 <b>مدير</b> (من الزر فوق على الشمال): تعديل وحذف الفواتير والتحصيلات والأصناف والأسعار، والاسترجاع والمسح. بيرجع لمندوب لوحده بعد 10 دقايق أو لما تقفل التطبيق.</div>`:'')+mi('📤','مشاركة نسخة احتياطية','واتساب أو درايف — اعملها كل يوم','shareBackup()')+mi('☁️','النسخ السحابي (تلقائي ومشفّر)','<span class="clst">'+clLine()+'</span>','cloudMenu()')+mi('💾','حفظ نسخة احتياطية كملف','','backup()')+mi('🛟','النسخ التلقائية (آخر 7 أيام)','نسخة كل يوم جوه الموبايل — للطوارئ','vAuto()')+mi('♻️','استرجاع نسخة احتياطية','',"document.getElementById('rf').click()")+mi('🔒','كلمة السر',pwSub,'pwSettings()')+mi('🖐️','الدخول بالبصمة',fpOn()?'✅ مفعّلة':'بدل كتابة كلمة السر كل مرة','fpMenu()')+mi('🗑️','مسح كل البيانات','','wipe()',1)
  +'<input type="file" id="rf" accept=".json" style="display:none" onchange="restore(this)">';
 }
 function vItems(){
@@ -1398,10 +1425,11 @@ function pwSettings(){
 function lockScreen(){
  if(!(S.pw&&S.lockOpen))return render();
  const d=document.createElement('div');d.className='lk';
- d.innerHTML='<div class="lkb"><div style="font-size:42px">🔒</div><h3>مبيعات السيارة</h3><input id="lkp" type="password" placeholder="كلمة السر"><button class="btn" id="lko" style="width:100%;margin-top:10px">دخول</button></div>';
+ d.innerHTML='<div class="lkb"><div style="font-size:42px">🔒</div><h3>مبيعات السيارة</h3><input id="lkp" type="password" placeholder="كلمة السر"><button class="btn" id="lko" style="width:100%;margin-top:10px">دخول</button>'+(fpOn()?'<button class="btn w" id="lkf" style="width:100%;margin-top:8px">🖐️ دخول بالبصمة</button>':'')+'</div>';
  document.body.appendChild(d);
  const t=()=>{if(pwOK($('#lkp').value)){d.remove();render()}else{alert('❌ كلمة السر غلط');$('#lkp').value=''}};
  $('#lko').onclick=t;$('#lkp').onkeydown=e=>{if(e.key=='Enter')t()};
+ if($('#lkf')){const g=async()=>{if(await fpAuth()){d.remove();render()}};$('#lkf').onclick=g;setTimeout(g,400)}
 }
 new MutationObserver(()=>{const h=$('#hd'),t=h.textContent,n=t.replace(/^[^\u0600-\u06FFA-Za-z0-9]+/,'');if(n!==t)h.textContent=n}).observe($('#hd'),{childList:true,characterData:true,subtree:true});
 if(!S.items.length)importList(true);
